@@ -22,50 +22,53 @@ if (!defined('BOTWRITER_IMAGE_MODELS_OPTION')) {
  */
 function botwriter_get_image_models_fallback_catalog() {
     return array(
-        'version' => '1.0.0',
+        'version' => '1.1.0',
         'updated' => gmdate('Y-m-d'),
         'providers' => array(
             'dalle' => array(
-                'default' => 'gpt-image-1',
+                'default' => 'gpt-image-2.5-flare',
                 'groups' => array(
                     'GPT Image' => array(
-                        'gpt-image-1' => 'GPT Image 1',
+                        'gpt-image-2.5-flare' => 'GPT Image 2.5 Flare',
                     ),
                 ),
                 'all_models' => array(),
             ),
             'gemini' => array(
-                'default' => 'gemini-2.5-flash-image',
+                'default' => 'gemini-3.1-flash-lite-image',
                 'groups' => array(
-                    'Gemini Image' => array(
-                        'gemini-2.5-flash-image' => 'Gemini 2.5 Flash Image',
+                    'Gemini Image (Stable)' => array(
+                        'gemini-3.1-flash-lite-image' => 'Gemini 3.1 Flash Lite Image',
+                        'gemini-3.1-flash-image' => 'Gemini 3.1 Flash Image',
+                        'gemini-3-pro-image' => 'Gemini 3 Pro Image',
+                        'gemini-nano-banana-2.1' => 'Nano Banana 2.1',
                     ),
                 ),
                 'all_models' => array(),
             ),
             'fal' => array(
-                'default' => 'fal-ai/flux-pro/v1.1',
+                'default' => 'fal-ai/flux/schnell',
                 'groups' => array(
                     'Fal.ai' => array(
-                        'fal-ai/flux-pro/v1.1' => 'Flux Pro v1.1',
+                        'fal-ai/flux/schnell' => 'Flux Schnell',
                     ),
                 ),
                 'all_models' => array(),
             ),
             'replicate' => array(
-                'default' => 'black-forest-labs/flux-1.1-pro',
+                'default' => 'black-forest-labs/flux-schnell',
                 'groups' => array(
                     'Replicate' => array(
-                        'black-forest-labs/flux-1.1-pro' => 'Flux 1.1 Pro',
+                        'black-forest-labs/flux-schnell' => 'Flux Schnell',
                     ),
                 ),
                 'all_models' => array(),
             ),
             'stability' => array(
-                'default' => 'sd3.5-large-turbo',
+                'default' => 'sd3.5-flash',
                 'groups' => array(
                     'Stability' => array(
-                        'sd3.5-large-turbo' => 'SD 3.5 Large Turbo',
+                        'sd3.5-flash' => 'SD 3.5 Flash',
                     ),
                 ),
                 'all_models' => array(),
@@ -111,24 +114,35 @@ function botwriter_get_image_models_fallback_catalog() {
  * @return array
  */
 function botwriter_load_default_image_models() {
+    static $models_data = null;
+    if ($models_data !== null) {
+        return $models_data;
+    }
+
     $json_file = plugin_dir_path(dirname(__FILE__)) . 'image-models-default.json';
 
     if (!file_exists($json_file)) {
+        botwriter_log('Image model catalog is missing', array('file' => $json_file), 'error');
         return botwriter_get_image_models_fallback_catalog();
     }
 
     $json_content = file_get_contents($json_file);
     if ($json_content === false) {
+        botwriter_log('Image model catalog could not be read', array('file' => $json_file), 'error');
         return botwriter_get_image_models_fallback_catalog();
     }
 
     $models_data = json_decode($json_content, true);
     if (json_last_error() !== JSON_ERROR_NONE || !is_array($models_data)) {
-        return botwriter_get_image_models_fallback_catalog();
+        botwriter_log('Invalid image model catalog', array('file' => $json_file), 'error');
+        $models_data = botwriter_get_image_models_fallback_catalog();
+        return $models_data;
     }
 
     if (empty($models_data['providers']) || !is_array($models_data['providers'])) {
-        return botwriter_get_image_models_fallback_catalog();
+        botwriter_log('Image model catalog has no providers', array('file' => $json_file), 'error');
+        $models_data = botwriter_get_image_models_fallback_catalog();
+        return $models_data;
     }
 
     return $models_data;
@@ -145,9 +159,27 @@ function botwriter_get_image_models_data() {
     if (empty($models_data) || !is_array($models_data) || empty($models_data['providers'])) {
         $models_data = botwriter_load_default_image_models();
         update_option(BOTWRITER_IMAGE_MODELS_OPTION, $models_data);
+    } else {
+        $catalog = botwriter_load_default_image_models();
+        if (version_compare((string) ($models_data['version'] ?? '0'), $catalog['version'], '<')) {
+            $models_data = $catalog;
+            update_option(BOTWRITER_IMAGE_MODELS_OPTION, $models_data);
+        }
     }
 
     return $models_data;
+}
+
+/**
+ * Reset image models to default catalog from JSON.
+ *
+ * @return bool True on success.
+ */
+function botwriter_reset_image_models_to_default() {
+    delete_option(BOTWRITER_IMAGE_MODELS_OPTION);
+
+    $models_data = botwriter_get_image_models_data();
+    return is_array($models_data) && !empty($models_data['providers']);
 }
 
 /**
@@ -236,7 +268,7 @@ function botwriter_normalize_image_model($provider, $model) {
     }
 
     if ($default_model === '') {
-        $default_model = 'gpt-image-1';
+        $default_model = 'gpt-image-2.5-flare';
     }
 
     $model = trim((string) $model);
@@ -245,20 +277,34 @@ function botwriter_normalize_image_model($provider, $model) {
     }
 
     if ($provider === 'gemini') {
-        $gemini_aliases = array(
-            'gemini-2.0-flash-preview-image-generation' => 'gemini-2.5-flash-image',
-            'gemini-2.0-flash-exp-image-generation' => 'gemini-2.5-flash-image',
-            'gemini-2.0-flash-image' => 'gemini-2.5-flash-image',
-            'gemini-2.5-flash-image-preview' => 'gemini-2.5-flash-image',
-            'gemini-3.1-flash-image' => 'gemini-3.1-flash-image-preview',
-            'gemini-3-pro-image' => 'gemini-3-pro-image-preview',
+        $model = strtolower($model);
+        if (strpos($model, 'models/') === 0) {
+            $model = substr($model, 7);
+        }
+    }
+
+    $catalog = botwriter_load_default_image_models();
+    $replacement = $catalog['providers'][$provider]['replacements'][strtolower($model)] ?? '';
+    if ($replacement !== '') {
+        $model = $replacement;
+    }
+
+    if ($provider === 'cloudflare') {
+        $model_lc = strtolower($model);
+        $cloudflare_aliases = array(
+            '@cf/black-forest-labs/flux-1-schnell' => 'flux-1-schnell',
+            '@cf/black-forest-labs/flux-2-dev' => 'flux-2-dev',
+            '@cf/black-forest-labs/flux-2-klein-4b' => 'flux-2-klein-4b',
+            '@cf/black-forest-labs/flux-2-klein-9b' => 'flux-2-klein-9b',
+            '@cf/leonardo/lucid-origin' => 'lucid-origin',
+            '@cf/leonardo/phoenix-1.0' => 'phoenix-1.0',
+            '@cf/bytedance/stable-diffusion-xl-lightning' => 'stable-diffusion-xl-lightning',
+            '@cf/stabilityai/stable-diffusion-xl-base-1.0' => 'stable-diffusion-xl-base-1.0',
+            '@cf/lykon/dreamshaper-8-lcm' => 'dreamshaper-8-lcm',
         );
 
-        $model_lc = strtolower($model);
-        if (isset($gemini_aliases[$model_lc])) {
-            $model = $gemini_aliases[$model_lc];
-        } else {
-            $model = $model_lc;
+        if (isset($cloudflare_aliases[$model_lc])) {
+            $model = $cloudflare_aliases[$model_lc];
         }
     }
 

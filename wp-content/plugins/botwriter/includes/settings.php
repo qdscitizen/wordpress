@@ -46,6 +46,17 @@ add_action('wp_ajax_botwriter_debug_log_fetch', 'botwriter_ajax_debug_log_fetch'
 add_action('wp_ajax_botwriter_debug_log_clear', 'botwriter_ajax_debug_log_clear');
 
 /**
+ * Render the provider API key transmission disclosure used by provider settings tabs.
+ */
+function botwriter_api_key_transmission_notice() {
+    ?>
+    <div class="notice notice-warning inline botwriter-api-key-disclosure">
+        <p><?php esc_html_e('BotWriter may transmit this API key securely to the BotWriter Worker service to process AI generation requests. Only enable this if you trust this service.', 'botwriter'); ?></p>
+    </div>
+    <?php
+}
+
+/**
  * AJAX handler to test API key connectivity
  * Uses the /models endpoint which doesn't consume tokens
  */
@@ -324,13 +335,21 @@ function botwriter_ajax_test_model() {
 
     $ssl_verify = get_option('botwriter_sslverify', 'yes') === 'yes';
     $test_message = 'Say "Ready!" in one word.';
+    $model = botwriter_normalize_text_model($provider, $model);
 
     // Provider-specific API calls
     switch ($provider) {
         case 'openai':
-            // GPT-5 and GPT-4.1 models require max_completion_tokens instead of max_tokens
-            $is_new_model = preg_match('/^(gpt-5|gpt-4\.1|o\d)/i', $model);
+            $is_new_model = preg_match('/^(gpt-[56]|gpt-4\.1|o\d)/i', $model);
             $token_param = $is_new_model ? 'max_completion_tokens' : 'max_tokens';
+            $test_body = array(
+                'model' => $model,
+                'messages' => array(array('role' => 'user', 'content' => $test_message)),
+                $token_param => $is_new_model ? 1024 : 10,
+            );
+            if (preg_match('/^gpt-6/i', $model)) {
+                $test_body['reasoning_effort'] = strpos($model, 'gpt-6-luna') === 0 ? 'none' : 'low';
+            }
             
             $response = wp_remote_post('https://api.openai.com/v1/chat/completions', array(
                 'timeout' => 30,
@@ -339,17 +358,19 @@ function botwriter_ajax_test_model() {
                     'Authorization' => 'Bearer ' . $api_key,
                     'Content-Type' => 'application/json',
                 ),
-                'body' => wp_json_encode(array(
-                    'model' => $model,
-                    'messages' => array(
-                        array('role' => 'user', 'content' => $test_message)
-                    ),
-                    $token_param => 10,
-                )),
+                'body' => wp_json_encode($test_body),
             ));
             break;
 
         case 'anthropic':
+            $test_body = array(
+                'model' => $model,
+                'max_tokens' => 1024,
+                'messages' => array(array('role' => 'user', 'content' => $test_message)),
+            );
+            if (strpos($model, 'claude-haiku-5-5') === 0) {
+                $test_body['thinking'] = array('type' => 'disabled');
+            }
             $response = wp_remote_post('https://api.anthropic.com/v1/messages', array(
                 'timeout' => 30,
                 'sslverify' => $ssl_verify,
@@ -358,13 +379,7 @@ function botwriter_ajax_test_model() {
                     'anthropic-version' => '2023-06-01',
                     'Content-Type' => 'application/json',
                 ),
-                'body' => wp_json_encode(array(
-                    'model' => $model,
-                    'max_tokens' => 10,
-                    'messages' => array(
-                        array('role' => 'user', 'content' => $test_message)
-                    ),
-                )),
+                'body' => wp_json_encode($test_body),
             ));
             break;
 
@@ -422,7 +437,7 @@ function botwriter_ajax_test_model() {
                     'messages' => array(
                         array('role' => 'user', 'content' => $test_message)
                     ),
-                    'max_tokens' => 10,
+                    'max_tokens' => 1024,
                 )),
             ));
             break;
@@ -442,7 +457,7 @@ function botwriter_ajax_test_model() {
                     'messages' => array(
                         array('role' => 'user', 'content' => $test_message)
                     ),
-                    'max_tokens' => 10,
+                    'max_tokens' => 1024,
                 )),
             ));
             break;
@@ -477,7 +492,11 @@ function botwriter_ajax_test_model() {
                 $reply = $data['choices'][0]['message']['content'] ?? '';
                 break;
             case 'anthropic':
-                $reply = $data['content'][0]['text'] ?? '';
+                foreach (($data['content'] ?? array()) as $block) {
+                    if (($block['type'] ?? '') === 'text') {
+                        $reply .= $block['text'] ?? '';
+                    }
+                }
                 break;
             case 'google':
                 $reply = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';
@@ -493,7 +512,7 @@ function botwriter_ajax_test_model() {
                 ),
             ));
         } else {
-            wp_send_json_success(array('message' => __('Model is working!', 'botwriter')));
+            wp_send_json_error(array('message' => __('The model returned no text. Check its output limit and availability.', 'botwriter')));
         }
     }
 
@@ -704,7 +723,6 @@ function botwriter_ajax_save_settings() {
         'botwriter_image_max_width',
         'botwriter_image_compression',
         'botwriter_image_max_filesize',
-        'botwriter_sslverify',
         'botwriter_cron_active',
         'botwriter_paused_tasks',
         'botwriter_tags_disabled',
@@ -716,6 +734,7 @@ function botwriter_ajax_save_settings() {
         'botwriter_seo_sync_meta_enabled',
         'botwriter_seo_ai_meta_enabled',
         'botwriter_seo_auto_internal_links_enabled',
+        'botwriter_seo_internal_links_scope',
         'botwriter_seo_auto_internal_links_max_links',
         'botwriter_seo_ai_internal_links_enabled',
         'botwriter_seo_featured_image_alt_enabled',
@@ -793,10 +812,56 @@ function botwriter_ajax_save_settings() {
             'saved_value' => $value,
             'changed' => ($raw_value !== $value),
         ));
+    } elseif (in_array($field, [
+        'botwriter_openai_model',
+        'botwriter_anthropic_model',
+        'botwriter_google_model',
+        'botwriter_mistral_model',
+        'botwriter_groq_model',
+        'botwriter_openrouter_model',
+    ], true)) {
+        $raw_value = sanitize_text_field($value);
+        $provider_by_field = [
+            'botwriter_openai_model' => 'openai',
+            'botwriter_anthropic_model' => 'anthropic',
+            'botwriter_google_model' => 'google',
+            'botwriter_mistral_model' => 'mistral',
+            'botwriter_groq_model' => 'groq',
+            'botwriter_openrouter_model' => 'openrouter',
+        ];
+        $provider = $provider_by_field[$field] ?? 'openai';
+
+        if (function_exists('botwriter_normalize_text_model')) {
+            $value = (string) botwriter_normalize_text_model($provider, $raw_value);
+        } else {
+            $value = $raw_value;
+        }
+
+        if ($value === '') {
+            if (function_exists('botwriter_get_provider_text_model_defaults')) {
+                $defaults = botwriter_get_provider_text_model_defaults();
+                $value = (string) ($defaults[$provider] ?? 'gpt-6-luna');
+            } else {
+                $value = $raw_value;
+            }
+        }
+
+        botwriter_log('Settings save: text model normalized', array(
+            'field' => $field,
+            'provider' => $provider,
+            'raw_value' => $raw_value,
+            'saved_value' => $value,
+            'changed' => ($raw_value !== $value),
+        ));
     } elseif ($field === 'botwriter_paused_tasks') {
         $value = max(2, intval($value));
     } elseif ($field === 'botwriter_seo_auto_internal_links_max_links') {
         $value = max(1, min(8, intval($value)));
+    } elseif ($field === 'botwriter_seo_internal_links_scope') {
+        $value = sanitize_key($value);
+        if (!in_array($value, array('any', 'posts', 'products'), true)) {
+            $value = 'any';
+        }
     } elseif ($field === 'botwriter_seo_publish_faq_mode') {
         $value = sanitize_key($value);
         if ($value !== 'visible_schema' && $value !== 'schema_only') {
@@ -1315,21 +1380,6 @@ function botwriter_settings_meta_box_handler() {
 
         <div class="general-settings-section">
             <h4 class="section-title">
-                <span class="dashicons dashicons-admin-tools"></span>
-                <?php esc_html_e('Advanced Settings', 'botwriter'); ?>
-            </h4>
-
-            <div class="form-row checkbox-row warning-option">
-                <label>
-                    <input type="checkbox" name="botwriter_sslverify" value="no" <?php checked($settings['botwriter_sslverify'], 'no'); ?> class="botwriter-autosave">
-                    <span class="warning-text"><?php esc_html_e('Disable SSL Verification (not recommended)', 'botwriter'); ?></span>
-                </label>
-                <p class="description"><?php esc_html_e('Only enable this if you have SSL certificate issues with API connections.', 'botwriter'); ?></p>
-            </div>
-        </div>
-
-        <div class="general-settings-section">
-            <h4 class="section-title">
                 <span class="dashicons dashicons-hammer"></span>
                 <?php esc_html_e('Tools', 'botwriter'); ?>
             </h4>
@@ -1489,6 +1539,16 @@ function botwriter_settings_meta_box_handler() {
             </div>
 
             <div class="form-row">
+                <label><?php esc_html_e('Automatic internal link targets:', 'botwriter'); ?></label>
+                <select name="botwriter_seo_internal_links_scope" class="botwriter-autosave bw-select-wide">
+                    <option value="any" <?php selected($settings['botwriter_seo_internal_links_scope'], 'any'); ?>><?php esc_html_e('Any (posts, pages, products)', 'botwriter'); ?></option>
+                    <option value="posts" <?php selected($settings['botwriter_seo_internal_links_scope'], 'posts'); ?>><?php esc_html_e('Posts only', 'botwriter'); ?></option>
+                    <option value="products" <?php selected($settings['botwriter_seo_internal_links_scope'], 'products'); ?>><?php esc_html_e('Products only', 'botwriter'); ?></option>
+                </select>
+                <p class="description"><?php esc_html_e('Controls which post types are eligible as automatic internal-link targets during publish-time SEO processing.', 'botwriter'); ?></p>
+            </div>
+
+            <div class="form-row">
                 <label><?php esc_html_e('Maximum automatic internal links per post:', 'botwriter'); ?></label>
                 <div class="input-with-suffix">
                     <input type="number" name="botwriter_seo_auto_internal_links_max_links" value="<?php echo esc_attr($settings['botwriter_seo_auto_internal_links_max_links']); ?>" min="1" max="8" class="small-input botwriter-autosave">
@@ -1600,37 +1660,37 @@ function botwriter_get_all_settings() {
 
     $dalle_default = function_exists('botwriter_get_provider_default_image_model')
         ? botwriter_get_provider_default_image_model('dalle')
-        : 'gpt-image-1';
+        : 'gpt-image-2.5-flare';
     $gemini_default = function_exists('botwriter_get_provider_default_image_model')
         ? botwriter_get_provider_default_image_model('gemini')
-        : 'gemini-2.5-flash-image';
+        : 'gemini-3.1-flash-lite-image';
     $fal_default = function_exists('botwriter_get_provider_default_image_model')
         ? botwriter_get_provider_default_image_model('fal')
-        : 'fal-ai/flux-pro/v1.1';
+        : 'fal-ai/flux/schnell';
     $replicate_default = function_exists('botwriter_get_provider_default_image_model')
         ? botwriter_get_provider_default_image_model('replicate')
-        : 'black-forest-labs/flux-1.1-pro';
+        : 'black-forest-labs/flux-schnell';
     $stability_default = function_exists('botwriter_get_provider_default_image_model')
         ? botwriter_get_provider_default_image_model('stability')
-        : 'sd3.5-large-turbo';
+        : 'sd3.5-flash';
     $cloudflare_default = function_exists('botwriter_get_provider_default_image_model')
         ? botwriter_get_provider_default_image_model('cloudflare')
         : 'flux-1-schnell';
 
     if ($dalle_default === '') {
-        $dalle_default = 'gpt-image-1';
+        $dalle_default = 'gpt-image-2.5-flare';
     }
     if ($gemini_default === '') {
-        $gemini_default = 'gemini-2.5-flash-image';
+        $gemini_default = 'gemini-3.1-flash-lite-image';
     }
     if ($fal_default === '') {
-        $fal_default = 'fal-ai/flux-pro/v1.1';
+        $fal_default = 'fal-ai/flux/schnell';
     }
     if ($replicate_default === '') {
-        $replicate_default = 'black-forest-labs/flux-1.1-pro';
+        $replicate_default = 'black-forest-labs/flux-schnell';
     }
     if ($stability_default === '') {
-        $stability_default = 'sd3.5-large-turbo';
+        $stability_default = 'sd3.5-flash';
     }
     if ($cloudflare_default === '') {
         $cloudflare_default = 'flux-1-schnell';
@@ -1658,6 +1718,9 @@ function botwriter_get_all_settings() {
         'botwriter_seo_sync_meta_enabled' => get_option('botwriter_seo_sync_meta_enabled', $legacy_meta_enabled),
         'botwriter_seo_ai_meta_enabled' => get_option('botwriter_seo_ai_meta_enabled', $legacy_meta_enabled),
         'botwriter_seo_auto_internal_links_enabled' => get_option('botwriter_seo_auto_internal_links_enabled', '0'),
+        'botwriter_seo_internal_links_scope' => in_array(sanitize_key((string) get_option('botwriter_seo_internal_links_scope', 'any')), array('any', 'posts', 'products'), true)
+            ? sanitize_key((string) get_option('botwriter_seo_internal_links_scope', 'any'))
+            : 'any',
         'botwriter_seo_auto_internal_links_max_links' => get_option('botwriter_seo_auto_internal_links_max_links', '3'),
         'botwriter_seo_ai_internal_links_enabled' => get_option('botwriter_seo_ai_internal_links_enabled', '0'),
         'botwriter_seo_featured_image_alt_enabled' => get_option('botwriter_seo_featured_image_alt_enabled', '1'),
@@ -1688,12 +1751,24 @@ function botwriter_get_all_settings() {
         'botwriter_stability_api_key' => get_option('botwriter_stability_api_key', ''),
         'botwriter_cloudflare_api_key' => get_option('botwriter_cloudflare_api_key', ''),
         // Text models
-        'botwriter_openai_model' => get_option('botwriter_openai_model', 'gpt-5-mini'),
-        'botwriter_anthropic_model' => get_option('botwriter_anthropic_model', 'claude-sonnet-4-5-20250929'),
-        'botwriter_google_model' => get_option('botwriter_google_model', 'gemini-2.5-flash'),
-        'botwriter_mistral_model' => get_option('botwriter_mistral_model', 'mistral-large-latest'),
-        'botwriter_groq_model' => get_option('botwriter_groq_model', 'llama-3.3-70b-versatile'),
-        'botwriter_openrouter_model' => get_option('botwriter_openrouter_model', 'anthropic/claude-sonnet-4'),
+        'botwriter_openai_model' => function_exists('botwriter_get_provider_text_model')
+            ? botwriter_get_provider_text_model('openai')
+            : get_option('botwriter_openai_model', 'gpt-6-luna'),
+        'botwriter_anthropic_model' => function_exists('botwriter_get_provider_text_model')
+            ? botwriter_get_provider_text_model('anthropic')
+            : get_option('botwriter_anthropic_model', 'claude-haiku-5-5'),
+        'botwriter_google_model' => function_exists('botwriter_get_provider_text_model')
+            ? botwriter_get_provider_text_model('google')
+            : get_option('botwriter_google_model', 'gemini-3.5-flash-lite'),
+        'botwriter_mistral_model' => function_exists('botwriter_get_provider_text_model')
+            ? botwriter_get_provider_text_model('mistral')
+            : get_option('botwriter_mistral_model', 'ministral-3b-2512'),
+        'botwriter_groq_model' => function_exists('botwriter_get_provider_text_model')
+            ? botwriter_get_provider_text_model('groq')
+            : get_option('botwriter_groq_model', 'openai/gpt-oss-20b'),
+        'botwriter_openrouter_model' => function_exists('botwriter_get_provider_text_model')
+            ? botwriter_get_provider_text_model('openrouter')
+            : get_option('botwriter_openrouter_model', 'openai/gpt-oss-20b'),
         // Image models
         'botwriter_dalle_model' => function_exists('botwriter_get_current_image_model_by_provider')
             ? botwriter_get_current_image_model_by_provider('dalle')

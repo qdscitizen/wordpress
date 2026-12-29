@@ -362,11 +362,11 @@ $botwriter_languages = [
  */
 function botwriter_get_text_providers() {
     return [
-        'openai' => 'OpenAI (GPT-4o, GPT-4.1)',
+        'openai' => 'OpenAI (GPT)',
         'anthropic' => 'Anthropic (Claude)',
         'google' => 'Google (Gemini)',
         'mistral' => 'Mistral AI',
-        'groq' => 'Groq (Llama, Mixtral)',
+        'groq' => 'Groq (GPT-OSS, Qwen)',
         'openrouter' => 'OpenRouter (Multiple)',
     ];
 }
@@ -376,7 +376,7 @@ function botwriter_get_text_providers() {
  */
 function botwriter_get_image_providers() {
     return [
-        'dalle' => 'DALL-E (OpenAI)',
+        'dalle' => 'GPT Image (OpenAI)',
         'gemini' => 'Google Gemini',
         'fal' => 'Fal.ai (Flux)',
         'replicate' => 'Replicate',
@@ -386,19 +386,91 @@ function botwriter_get_image_providers() {
 }
 
 /**
+ * Default text model per provider.
+ *
+ * @return array
+ */
+function botwriter_get_provider_text_model_defaults() {
+    $defaults = [
+        'openai' => 'gpt-6-luna',
+        'anthropic' => 'claude-haiku-5-5',
+        'google' => 'gemini-3.5-flash-lite',
+        'mistral' => 'ministral-3b-2512',
+        'groq' => 'openai/gpt-oss-20b',
+        'openrouter' => 'openai/gpt-oss-20b',
+    ];
+    $catalog = botwriter_get_models_data();
+    foreach ($defaults as $provider => $default) {
+        if (!empty($catalog['providers'][$provider]['default'])) {
+            $defaults[$provider] = $catalog['providers'][$provider]['default'];
+        }
+    }
+    return $defaults;
+}
+
+/**
+ * Normalize deprecated text model aliases to current models.
+ *
+ * @param string $provider Provider key.
+ * @param string $model    Raw configured model.
+ * @return string
+ */
+function botwriter_normalize_text_model($provider, $model) {
+    $provider = sanitize_key((string) $provider);
+    $model = trim((string) $model);
+
+    if ($model === '') {
+        return $model;
+    }
+
+    if ($provider === 'google' && stripos($model, 'models/') === 0) {
+        $model = substr($model, 7);
+    }
+
+    $catalog = botwriter_load_default_models();
+    $key = strtolower($model);
+    return isset($catalog['providers'][$provider]['replacements'][$key])
+        ? $catalog['providers'][$provider]['replacements'][$key]
+        : $model;
+}
+
+/**
+ * Get model configured for a provider, normalized for deprecated aliases.
+ *
+ * @param string $provider Provider key.
+ * @return string
+ */
+function botwriter_get_provider_text_model($provider) {
+    $provider = sanitize_key((string) $provider);
+    $defaults = botwriter_get_provider_text_model_defaults();
+    $default_model = $defaults[$provider] ?? $defaults['openai'];
+    $option_name = "botwriter_{$provider}_model";
+    $configured_model = (string) get_option($option_name, $default_model);
+    $normalized_model = botwriter_normalize_text_model($provider, $configured_model);
+
+    if ($normalized_model === '') {
+        $normalized_model = $default_model;
+    }
+
+    if ($normalized_model !== $configured_model) {
+        update_option($option_name, $normalized_model);
+        botwriter_log('Text model option auto-normalized', [
+            'provider' => $provider,
+            'option_name' => $option_name,
+            'raw_model' => $configured_model,
+            'normalized_model' => $normalized_model,
+        ]);
+    }
+
+    return $normalized_model;
+}
+
+/**
  * Get the current text model based on selected provider
  */
 function botwriter_get_current_text_model() {
     $provider = get_option('botwriter_text_provider', 'openai');
-    $defaults = [
-        'openai' => 'gpt-5.4-mini',
-        'anthropic' => 'claude-sonnet-4-6',
-        'google' => 'gemini-2.5-flash',
-        'mistral' => 'mistral-large-latest',
-        'groq' => 'llama-3.3-70b-versatile',
-        'openrouter' => 'anthropic/claude-sonnet-4.6',
-    ];
-    return get_option("botwriter_{$provider}_model", $defaults[$provider] ?? 'gpt-5.4-mini');
+    return botwriter_get_provider_text_model($provider);
 }
 
 /**
@@ -413,9 +485,9 @@ function botwriter_get_current_image_model() {
 
     $default = function_exists('botwriter_get_provider_default_image_model')
         ? (string) botwriter_get_provider_default_image_model($provider)
-        : 'gpt-image-1';
+        : 'gpt-image-2.5-flare';
     if ($default === '') {
-        $default = 'gpt-image-1';
+        $default = 'gpt-image-2.5-flare';
     }
 
     $option_name = function_exists('botwriter_get_image_model_option_name')
@@ -575,15 +647,8 @@ function botwriter_translate_slugs($title, $tags = '', $language = 'en') {
  * Get the fastest/cheapest model for SEO translation based on provider
  */
 function botwriter_get_seo_translation_model($provider) {
-    $fast_models = array(
-        'openai'     => 'gpt-4o-mini',
-        'anthropic'  => 'claude-haiku-4-20250414',
-        'google'     => 'gemini-2.5-flash',
-        'mistral'    => 'mistral-small-latest',
-        'groq'       => 'llama-3.3-70b-versatile',
-        'openrouter' => 'google/gemini-2.0-flash-001',
-    );
-    return $fast_models[$provider] ?? 'gpt-4o-mini';
+    $fast_models = botwriter_get_provider_text_model_defaults();
+    return $fast_models[$provider] ?? $fast_models['openai'];
 }
 
 /**
@@ -604,6 +669,7 @@ function botwriter_get_seo_translation_model($provider) {
  */
 function botwriter_call_worker_nocount( $provider, $api_key, $model, $prompt, $max_tokens = 200, $temperature = 0.3 ) {
     $ssl_verify = get_option( 'botwriter_sslverify', 'yes' ) === 'yes';
+    botwriter_ensure_site_token();
 
     // Map provider names: PHP uses 'google', Worker uses 'gemini'
     $provider_map   = array( 'google' => 'gemini' );
@@ -652,8 +718,65 @@ function botwriter_call_worker_nocount( $provider, $api_key, $model, $prompt, $m
     $body      = wp_remote_retrieve_body( $response );
     $data      = json_decode( $body, true );
 
+    if ( is_array( $data ) && ! empty( $data['site_token'] ) ) {
+        update_option( 'botwriter_site_token', sanitize_text_field( (string) $data['site_token'] ) );
+    }
+
     if ( $http_code !== 200 || ( isset( $data['status'] ) && $data['status'] === 'error' ) ) {
-        $msg = $data['error'] ?? "HTTP {$http_code}";
+        $error_code = is_array( $data ) ? (string) ( $data['error_code'] ?? '' ) : '';
+        $error_name = is_array( $data ) ? (string) ( $data['error'] ?? '' ) : '';
+        $error_message = is_array( $data ) ? (string) ( $data['error_message'] ?? $data['message'] ?? '' ) : '';
+
+        $token_issue = in_array( $error_code, array( 'invalid_site_token', 'token_required' ), true )
+            || in_array( $error_name, array( 'invalid_site_token', 'token_required' ), true )
+            || stripos( $error_message, 'site token' ) !== false
+            || stripos( $error_message, 'requires authentication' ) !== false;
+
+        if ( $token_issue && ! empty( $payload['site_token'] ) ) {
+            delete_option( 'botwriter_site_token' );
+
+            $retry_payload = $payload;
+            $retry_payload['site_token'] = '';
+
+            botwriter_log( '[NoCount] Site token mismatch detected. Retrying request with empty site_token.', array(
+                'error_code' => $error_code,
+                'error' => $error_name,
+            ) );
+
+            $retry_response = wp_remote_post( BOTWRITER_API_URL . 'woo', array(
+                'timeout'   => 30,
+                'sslverify' => $ssl_verify,
+                'headers'   => array( 'Content-Type' => 'application/json' ),
+                'body'      => wp_json_encode( $retry_payload ),
+            ) );
+
+            if ( ! is_wp_error( $retry_response ) ) {
+                $http_code = wp_remote_retrieve_response_code( $retry_response );
+                $body      = wp_remote_retrieve_body( $retry_response );
+                $data      = json_decode( $body, true );
+
+                if ( is_array( $data ) && ! empty( $data['site_token'] ) ) {
+                    update_option( 'botwriter_site_token', sanitize_text_field( (string) $data['site_token'] ) );
+                }
+
+                if ( $http_code === 200 && ( ! isset( $data['status'] ) || $data['status'] !== 'error' ) ) {
+                    $content = $data['content'] ?? '';
+                    if ( empty( $content ) ) {
+                        return new WP_Error( 'empty_response', 'AI returned an empty response.' );
+                    }
+                    return $content;
+                }
+            }
+        }
+
+        $msg = '';
+        if ( is_array( $data ) ) {
+            $msg = (string) ( $data['error_message'] ?? $data['error'] ?? $data['message'] ?? '' );
+        }
+        if ( $msg === '' ) {
+            $msg = "HTTP {$http_code}";
+        }
+
         return new WP_Error( 'worker_error', $msg );
     }
 

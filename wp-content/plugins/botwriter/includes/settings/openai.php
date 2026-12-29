@@ -22,15 +22,14 @@ function botwriter_get_openai_info() {
         'pricing_url' => 'https://openai.com/api/pricing/',
         'free_credits' => __('$5 free credits for new accounts (limited time offers may vary)', 'botwriter'),
         'pricing_summary' => [
-            'gpt-5-mini' => '$0.25/1M input, $2.00/1M output',
-            'gpt-5-nano' => '$0.05/1M input, $0.40/1M output',
-            'gpt-4o' => '~$5/1M input, $15/1M output',
-            'gpt-4o-mini' => '~$0.15/1M input, $0.60/1M output',
+            'gpt-6-luna' => '$0.10/1M input, $0.50/1M output',
+            'gpt-6.1-sol' => '$2/1M input, $10/1M output',
+            'gpt-6-astra' => '$10/1M input, $50/1M output',
         ],
         'features' => [
             __('Industry-leading models for complex tasks', 'botwriter'),
             __('Excellent for coding and creative writing', 'botwriter'),
-            __('Image generation with DALL-E (same API key)', 'botwriter'),
+            __('Image generation with GPT Image (same API key)', 'botwriter'),
             __('Extensive documentation and community', 'botwriter'),
         ],
         'pros' => [
@@ -67,6 +66,7 @@ function botwriter_render_openai_settings($settings, $is_active) {
                     <span class="test-api-result"></span>
                 </div>
                 <p class="description"><?php esc_html_e('Your OpenAI API key starts with "sk-"', 'botwriter'); ?></p>
+                <?php botwriter_api_key_transmission_notice(); ?>
             </div>
             <div class="form-row">
                 <label><?php esc_html_e('Model:', 'botwriter'); ?></label>

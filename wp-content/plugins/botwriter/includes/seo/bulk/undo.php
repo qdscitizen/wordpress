@@ -36,12 +36,14 @@ function botwriter_seo_bulk_undo_items_table() {
 
 function botwriter_seo_bulk_action_label($action) {
     $labels = array(
+        'rewrite_posts' => __('Overwrite posts', 'botwriter'),
         'regen_meta_description' => __('Refresh meta descriptions', 'botwriter'),
         'refresh_intro' => __('Strengthen intro & keyword placement', 'botwriter'),
         'expand_content' => __('Expand thin content', 'botwriter'),
         'normalize_headings' => __('Normalize heading levels', 'botwriter'),
         'regen_seo_title' => __('Refresh SEO titles', 'botwriter'),
         'regen_alt_text' => __('Fill missing image ALT', 'botwriter'),
+        'rewrite_alt_text' => __('Rewrite existing image ALT', 'botwriter'),
         'rebuild_internal_links' => __('Rebuild internal links', 'botwriter'),
         'add_external_references' => __('Add external references', 'botwriter'),
         'regen_faq' => __('Generate FAQ blocks', 'botwriter'),
@@ -63,12 +65,14 @@ function botwriter_seo_bulk_undo_revert_run($run_id) {
 
 function botwriter_seo_bulk_undo_type_for_action($action) {
     $map = array(
+        'rewrite_posts' => 'content',
         'regen_meta_description' => 'meta',
         'refresh_intro' => 'content',
         'expand_content' => 'content',
         'normalize_headings' => 'content',
         'regen_seo_title' => 'meta',
         'regen_alt_text' => 'media',
+        'rewrite_alt_text' => 'media',
         'rebuild_internal_links' => 'content',
         'add_external_references' => 'content',
         'regen_faq' => 'meta',
@@ -356,19 +360,23 @@ function botwriter_seo_bulk_undo_capture_meta_snapshot($post_id, $action) {
             $snapshot['fields']['_botwriter_seo_faq'] = botwriter_seo_bulk_undo_post_meta_state($post_id, '_botwriter_seo_faq');
             $snapshot['fields']['_botwriter_seo_faq_updated'] = botwriter_seo_bulk_undo_post_meta_state($post_id, '_botwriter_seo_faq_updated');
             $snapshot['fields']['_botwriter_seo_faq_visible'] = botwriter_seo_bulk_undo_post_meta_state($post_id, '_botwriter_seo_faq_visible');
+            $snapshot['fields']['_botwriter_seo_faq_heading'] = botwriter_seo_bulk_undo_post_meta_state($post_id, '_botwriter_seo_faq_heading');
             break;
     }
 
     return !empty($snapshot['fields']) ? $snapshot : false;
 }
 
-function botwriter_seo_bulk_undo_capture_media_snapshot($post_id) {
+function botwriter_seo_bulk_undo_capture_media_snapshot($post_id, $action = '') {
     $post = get_post($post_id);
     if (!$post) {
         return false;
     }
 
-    $entries = botwriter_seo_bulk_undo_extract_image_entries((string) $post->post_content, true);
+    $action = sanitize_key((string) $action);
+    $only_missing = $action !== 'rewrite_alt_text';
+
+    $entries = botwriter_seo_bulk_undo_extract_image_entries((string) $post->post_content, $only_missing);
     if (empty($entries)) {
         return false;
     }
@@ -388,7 +396,7 @@ function botwriter_seo_bulk_undo_capture_snapshot($action, $post_id, $args = arr
         case 'meta':
             return botwriter_seo_bulk_undo_capture_meta_snapshot($post_id, $action);
         case 'media':
-            return botwriter_seo_bulk_undo_capture_media_snapshot($post_id);
+            return botwriter_seo_bulk_undo_capture_media_snapshot($post_id, $action);
     }
 
     return false;
@@ -535,6 +543,13 @@ function botwriter_seo_bulk_undo_get_run_items($run_id, $status = '') {
 
 function botwriter_seo_bulk_undo_restore_content_snapshot($post_id, $snapshot) {
     $content = isset($snapshot['post_content']) ? (string) $snapshot['post_content'] : '';
+    if (!empty($snapshot['rewrite_exact'])) {
+        $result = wp_update_post(wp_slash(array('ID' => $post_id, 'post_content' => $content)), true);
+        if (is_wp_error($result) || !$result) { return false; }
+        delete_post_meta($post_id, '_botwriter_seo_analyzed_at');
+        botwriter_seo_compute_score($post_id, true);
+        return true;
+    }
     $ok = function_exists('botwriter_seo_bulk_update_post_content')
         ? botwriter_seo_bulk_update_post_content($post_id, $content)
         : !is_wp_error(wp_update_post(array('ID' => $post_id, 'post_content' => $content), true));
@@ -1057,6 +1072,8 @@ function botwriter_seo_bulk_undo_field_meta($field) {
             return array(__('FAQ block', 'botwriter'), 'faq');
         case '_botwriter_seo_faq_visible':
             return array(__('FAQ visibility', 'botwriter'), 'text');
+        case '_botwriter_seo_faq_heading':
+            return array(__('FAQ heading', 'botwriter'), 'text');
         default:
             return array(ucwords(str_replace('_', ' ', (string) $field)), 'text');
     }

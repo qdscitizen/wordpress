@@ -7,6 +7,8 @@
   "category": "widgets",
   "description": "Was this article helpful? Voting block, auto-appended to every post via Block Hooks.",
   "textdomain": "wpex-helpful",
+  "editorScript": [ "wp-blocks", "wp-element", "wp-server-side-render", "file:./assets/editor.js" ],
+  "editorStyle": "file:./assets/helpful.css",
   "supports": { "inserter": false },
   "blockHooks": { "core/post-content": "lastChild" }
 }

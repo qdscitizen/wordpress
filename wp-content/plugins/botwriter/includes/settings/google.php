@@ -22,10 +22,9 @@ function botwriter_get_google_info() {
         'pricing_url' => 'https://ai.google.dev/pricing',
         'free_credits' => __('FREE TIER: Unlimited free usage with rate limits (no credit card required!)', 'botwriter'),
         'pricing_summary' => [
-            'gemini-2.5-flash' => 'FREE or $0.30/1M input, $2.50/1M output',
-            'gemini-2.5-flash-lite' => 'FREE or $0.10/1M input, $0.40/1M output',
+            'gemini-3.8-flash' => __('Production model (see official pricing page)', 'botwriter'),
+            'gemini-3.5-flash-lite' => __('Low-cost model (see official pricing page)', 'botwriter'),
             'gemini-2.5-pro' => 'FREE or $1.25/1M input, $10/1M output',
-            'gemini-2.0-flash' => 'FREE or $0.10/1M input, $0.40/1M output',
         ],
         'features' => [
             __('Generous FREE tier - no credit card required!', 'botwriter'),
@@ -70,6 +69,7 @@ function botwriter_render_google_settings($settings, $is_active) {
                     <span class="test-api-result"></span>
                 </div>
                 <p class="description"><?php esc_html_e('Your Google AI API key starts with "AIza"', 'botwriter'); ?></p>
+                <?php botwriter_api_key_transmission_notice(); ?>
             </div>
             <div class="form-row">
                 <label><?php esc_html_e('Model:', 'botwriter'); ?></label>

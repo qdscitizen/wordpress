@@ -25,10 +25,7 @@ function botwriter_get_stability_models() {
             'sd3.5-large-turbo' => 'SD 3.5 Large Turbo (fast)',
             'sd3.5-large' => 'SD 3.5 Large (highest quality)',
             'sd3.5-medium' => 'SD 3.5 Medium (balanced)',
-        ],
-        'Stable Diffusion 3' => [
-            'sd3-large' => 'SD3 Large',
-            'sd3-medium' => 'SD3 Medium',
+            'sd3.5-flash' => 'SD 3.5 Flash (lowest cost)',
         ],
         'Premium' => [
             'core' => 'Stable Image Core',
@@ -50,6 +47,7 @@ function botwriter_get_stability_info() {
         'pricing_url' => 'https://platform.stability.ai/pricing',
         'free_credits' => __('25 FREE credits on signup (no credit card required!)', 'botwriter'),
         'pricing_summary' => [
+            'SD 3.5 Flash' => '2.5 credits (~$0.025/image)',
             'SD 3.5 Large' => '6.5 credits (~$0.065/image)',
             'SD 3.5 Large Turbo' => '4 credits (~$0.04/image)',
             'SD 3.5 Medium' => '3.5 credits (~$0.035/image)',
@@ -101,6 +99,7 @@ function botwriter_render_stability_settings($settings, $is_active) {
                     <span class="test-api-result"></span>
                 </div>
                 <p class="description"><?php esc_html_e('Your Stability API key starts with "sk-"', 'botwriter'); ?></p>
+                <?php botwriter_api_key_transmission_notice(); ?>
             </div>
             <div class="form-row">
                 <label><?php esc_html_e('Model:', 'botwriter'); ?></label>

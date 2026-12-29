@@ -3,7 +3,7 @@
 Plugin Name: BotWriter – AI Writer & SEO Content Generator
 Plugin URI:  https://www.wpbotwriter.com
 Description: Plugin for automatically generating posts using artificial intelligence. Create content from scratch with AI and generate custom images. Optimize content for SEO, including tags, titles, and image descriptions. Advanced features like ChatGPT, automatic content creation, image generation, SEO optimization, and AI training make this plugin a complete tool for writers and content creators.
-Version: 3.4.0
+Version: 3.6.1
 Author: estebandezafra
 Requires PHP: 7.0
 License: GPL v2 or later
@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
 
 
 if (!defined('BOTWRITER_VERSION')) {
-    define('BOTWRITER_VERSION', '3.4.0');
+    define('BOTWRITER_VERSION', '3.6.1');
 }
 
 // Plugin directory path (with trailing slash)
@@ -38,6 +38,57 @@ define('BOTWRITER_API_URL', "https://api.wpbotwriter.com/");
 // Debugging constant for development
 if (!defined('BOTWRITER_DEBUG')) {
     define('BOTWRITER_DEBUG', false);
+}
+
+/**
+ * Pair a new installation with the service before its first generation call.
+ * Existing installations with a stored token do not perform any extra request.
+ *
+ * @return string The stored/confirmed token, or an empty string on failure.
+ */
+function botwriter_ensure_site_token() {
+    static $pairing = false;
+
+    $stored_token = (string) get_option('botwriter_site_token', '');
+    if ($stored_token !== '' || $pairing) {
+        return $stored_token;
+    }
+
+    $pairing = true;
+    $domain = preg_replace('#^https?://#', '', home_url());
+    $domain = rtrim((string) $domain, '/');
+    $candidate = '';
+
+    for ($step = 0; $step < 2; $step++) {
+        $response = wp_remote_post(rtrim(BOTWRITER_API_URL, '/') . '/validate', array(
+            'timeout' => 15,
+            'sslverify' => true,
+            'headers' => array('Content-Type' => 'application/json'),
+            'body' => wp_json_encode(array(
+                'domain' => $domain,
+                'api_key' => (string) get_option('botwriter_api_key', ''),
+                'site_token' => $candidate,
+            )),
+        ));
+
+        if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
+            break;
+        }
+
+        $data = json_decode(wp_remote_retrieve_body($response), true);
+        if (!is_array($data) || empty($data['valid']) || empty($data['site_token'])) {
+            break;
+        }
+
+        $candidate = sanitize_text_field((string) $data['site_token']);
+    }
+
+    if ($candidate !== '') {
+        update_option('botwriter_site_token', $candidate);
+    }
+
+    $pairing = false;
+    return $candidate;
 }
 
 
@@ -182,6 +233,55 @@ add_action( 'plugins_loaded', function () {
     $bw_woo_ai = new BotWriter_Woo_AI();
     $bw_woo_ai->init();
 } );
+
+/**
+ * Determine whether the editor assistant supports the current post type.
+ *
+ * @param string $post_type Post type slug.
+ * @return bool
+ */
+function botwriter_editor_assistant_supports_post_type($post_type) {
+    $supported_post_types = apply_filters('botwriter_editor_assistant_post_types', array('post', 'page'));
+    return in_array((string) $post_type, array_map('strval', (array) $supported_post_types), true);
+}
+
+/**
+ * Check if current user can edit posts for the given post type.
+ *
+ * @param string $post_type Post type slug.
+ * @return bool
+ */
+function botwriter_editor_assistant_can_edit_post_type($post_type) {
+    $post_type_object = get_post_type_object((string) $post_type);
+    if ($post_type_object && !empty($post_type_object->cap->edit_posts)) {
+        return current_user_can($post_type_object->cap->edit_posts);
+    }
+
+    return current_user_can('edit_posts') || current_user_can('edit_pages');
+}
+
+/**
+ * Decide if editor assistant assets should be loaded for a screen.
+ *
+ * @param WP_Screen|null $screen Current admin screen.
+ * @return bool
+ */
+function botwriter_should_enqueue_editor_assistant($screen) {
+    if (!$screen || (string) $screen->base !== 'post') {
+        return false;
+    }
+
+    $post_type = (string) ($screen->post_type ?? '');
+    if ($post_type === '' || !botwriter_editor_assistant_supports_post_type($post_type)) {
+        return false;
+    }
+
+    if (get_option('botwriter_editor_assistant_enabled', '1') !== '1') {
+        return false;
+    }
+
+    return botwriter_editor_assistant_can_edit_post_type($post_type);
+}
 
 
 // Enqueque JS Files
@@ -398,8 +498,8 @@ function botwriter_enqueue_scripts() {
         ));
     }
 
-    // Floating AI assistant widget (post editor)
-    if ($screen && $screen->base === 'post' && (string) $screen->post_type === 'post' && current_user_can('edit_posts') && get_option('botwriter_editor_assistant_enabled', '1') === '1') {
+    // Floating AI assistant widget (post/page editor)
+    if (botwriter_should_enqueue_editor_assistant($screen)) {
         wp_register_script('botwriter_editor_assistant', $my_plugin_dir . 'assets/js/editor-ai-assistant.js', array('jquery'), BOTWRITER_VERSION, true);
         wp_enqueue_script('botwriter_editor_assistant');
         wp_localize_script('botwriter_editor_assistant', 'botwriter_editor_ai', array(
@@ -559,14 +659,14 @@ function botwriter_get_current_image_model_by_provider($provider) {
         : '';
     if ($default_model === '') {
         $fallback_defaults = array(
-            'dalle' => 'gpt-image-1',
-            'gemini' => 'gemini-2.5-flash-image',
-            'fal' => 'fal-ai/flux-pro/v1.1',
-            'replicate' => 'black-forest-labs/flux-1.1-pro',
-            'stability' => 'sd3.5-large-turbo',
+            'dalle' => 'gpt-image-2.5-flare',
+            'gemini' => 'gemini-3.1-flash-lite-image',
+            'fal' => 'fal-ai/flux/schnell',
+            'replicate' => 'black-forest-labs/flux-schnell',
+            'stability' => 'sd3.5-flash',
             'cloudflare' => 'flux-1-schnell',
         );
-        $default_model = (string) ($fallback_defaults[$provider] ?? 'gpt-image-1');
+        $default_model = (string) ($fallback_defaults[$provider] ?? 'gpt-image-2.5-flare');
     }
 
     $option_name = function_exists('botwriter_get_image_model_option_name')
@@ -930,6 +1030,8 @@ function botwriter_generate_image_with_current_settings($prompt) {
         return array('success' => false, 'message' => __('Image provider is disabled in settings.', 'botwriter'));
     }
 
+    botwriter_ensure_site_token();
+
     $style_value = (string) ($settings['style_custom'] ?: $settings['style']);
     if ($style_value === 'realistic' || $style_value === 'none') {
         $style_value = '';
@@ -981,6 +1083,10 @@ function botwriter_generate_image_with_current_settings($prompt) {
     $status_code = wp_remote_retrieve_response_code($response);
     $body_raw = wp_remote_retrieve_body($response);
     $result = json_decode($body_raw, true);
+
+    if (is_array($result) && !empty($result['site_token'])) {
+        update_option('botwriter_site_token', sanitize_text_field((string) $result['site_token']));
+    }
 
     if ($status_code !== 200 || !is_array($result) || ($result['status'] ?? '') !== 'success' || empty($result['download_url'])) {
         $error_message = '';
@@ -1279,7 +1385,7 @@ function botwriter_apply_post_regenerated_image_ajax() {
             $provider = (string) ($settings['provider'] ?? 'dalle');
         }
         if ($model === '') {
-            $model = (string) ($settings['model'] ?? 'gpt-image-1');
+            $model = (string) ($settings['model'] ?? 'gpt-image-2.5-flare');
         }
     }
 
@@ -1395,6 +1501,7 @@ function botwriter_build_editor_assistant_prompt($target, $user_prompt, $context
  */
 function botwriter_call_editor_worker($provider, $api_key, $model, $prompt, $max_tokens = 2048, $temperature = 0.35) {
     $ssl_verify = get_option('botwriter_sslverify', 'yes') === 'yes';
+    botwriter_ensure_site_token();
 
     $provider_map = array(
         'google' => 'gemini',
@@ -1437,6 +1544,7 @@ function botwriter_call_editor_worker($provider, $api_key, $model, $prompt, $max
     );
 
     $endpoint_total = count($endpoints);
+    $token_retry_attempted = false;
     foreach ($endpoints as $index => $remote_url) {
         $response = wp_remote_post($remote_url, array(
             'timeout' => 90,
@@ -1467,11 +1575,11 @@ function botwriter_call_editor_worker($provider, $api_key, $model, $prompt, $max
             continue;
         }
 
-        if (!empty($data['site_token'])) {
+        if (is_array($data) && !empty($data['site_token'])) {
             update_option('botwriter_site_token', sanitize_text_field((string) $data['site_token']));
         }
 
-        if (!empty($data['warning']) && function_exists('botwriter_announcements_add')) {
+        if (is_array($data) && !empty($data['warning']) && function_exists('botwriter_announcements_add')) {
             botwriter_announcements_add(
                 __('Service notice', 'botwriter'),
                 (string) $data['warning']
@@ -1479,21 +1587,65 @@ function botwriter_call_editor_worker($provider, $api_key, $model, $prompt, $max
         }
 
         if ($http_code !== 200 || (isset($data['status']) && $data['status'] === 'error')) {
-            $error_message = '';
-            if (is_array($data)) {
-                $error_message = (string) ($data['error'] ?? $data['message'] ?? '');
+            $worker_error_code = is_array($data) ? (string) ($data['error_code'] ?? '') : '';
+            $worker_error = is_array($data) ? (string) ($data['error'] ?? '') : '';
+            $worker_error_message = is_array($data) ? (string) ($data['error_message'] ?? $data['message'] ?? '') : '';
+            $token_issue = in_array($worker_error_code, array('invalid_site_token', 'token_required'), true)
+                || in_array($worker_error, array('invalid_site_token', 'token_required'), true)
+                || stripos($worker_error_message, 'site token') !== false
+                || stripos($worker_error_message, 'requires authentication') !== false;
+
+            if ($token_issue && !$token_retry_attempted && !empty($payload['site_token'])) {
+                $token_retry_attempted = true;
+                delete_option('botwriter_site_token');
+
+                $retry_payload = $payload;
+                $retry_payload['site_token'] = '';
+
+                botwriter_log('Editor assistant site token mismatch detected. Retrying request with empty site_token.', array(
+                    'error_code' => $worker_error_code,
+                    'error' => $worker_error,
+                    'endpoint' => $remote_url,
+                ));
+
+                $retry_response = wp_remote_post($remote_url, array(
+                    'timeout' => 90,
+                    'sslverify' => $ssl_verify,
+                    'headers' => array('Content-Type' => 'application/json'),
+                    'body' => wp_json_encode($retry_payload),
+                ));
+
+                if (!is_wp_error($retry_response)) {
+                    $http_code = wp_remote_retrieve_response_code($retry_response);
+                    $retry_body = wp_remote_retrieve_body($retry_response);
+                    $retry_data = json_decode($retry_body, true);
+
+                    if (is_array($retry_data)) {
+                        $data = $retry_data;
+                        if (!empty($retry_data['site_token'])) {
+                            update_option('botwriter_site_token', sanitize_text_field((string) $retry_data['site_token']));
+                        }
+                    }
+                }
             }
-            if ($error_message === '') {
-                $error_message = "HTTP {$http_code}";
+
+            if ($http_code !== 200 || (isset($data['status']) && $data['status'] === 'error')) {
+                $error_message = '';
+                if (is_array($data)) {
+                    $error_message = (string) ($data['error_message'] ?? $data['error'] ?? $data['message'] ?? '');
+                }
+                if ($error_message === '') {
+                    $error_message = "HTTP {$http_code}";
+                }
+                return new WP_Error('editor_worker_error', $error_message, array(
+                    'provider' => (string) $provider,
+                    'worker_provider' => (string) $worker_provider,
+                    'model' => (string) $model,
+                    'endpoint' => (string) $remote_url,
+                    'http_code' => (int) $http_code,
+                    'worker_error_code' => is_array($data) ? (string) ($data['error_code'] ?? '') : '',
+                ));
             }
-            return new WP_Error('editor_worker_error', $error_message, array(
-                'provider' => (string) $provider,
-                'worker_provider' => (string) $worker_provider,
-                'model' => (string) $model,
-                'endpoint' => (string) $remote_url,
-                'http_code' => (int) $http_code,
-                'worker_error_code' => is_array($data) ? (string) ($data['error_code'] ?? '') : '',
-            ));
         }
 
         $content = is_array($data) ? (string) ($data['content'] ?? '') : '';
@@ -1534,15 +1686,14 @@ function botwriter_editor_strip_wrapping_quotes($text) {
  * AJAX: generate post editor assistant output for selected field.
  */
 function botwriter_editor_assistant_generate_ajax() {
-    if (!current_user_can('edit_posts')) {
-        wp_send_json_error(array('message' => __('Permission denied.', 'botwriter')));
-    }
-
     check_ajax_referer('botwriter_editor_assistant_nonce', 'nonce');
 
     $post_id = isset($_POST['post_id']) ? intval($_POST['post_id']) : 0;
     if ($post_id > 0 && !current_user_can('edit_post', $post_id)) {
         wp_send_json_error(array('message' => __('You cannot edit this post.', 'botwriter')));
+    }
+    if ($post_id <= 0 && !current_user_can('edit_posts') && !current_user_can('edit_pages')) {
+        wp_send_json_error(array('message' => __('Permission denied.', 'botwriter')));
     }
 
     $allowed_targets = array('text', 'title', 'tags', 'excerpt', 'seo_meta', 'internal_links');
@@ -1588,7 +1739,7 @@ function botwriter_editor_assistant_generate_ajax() {
     $provider = sanitize_key((string) get_option('botwriter_text_provider', 'openai'));
     $model = function_exists('botwriter_get_current_text_model')
         ? (string) botwriter_get_current_text_model()
-        : (string) get_option('botwriter_openai_model', 'gpt-5.4-mini');
+        : (string) get_option('botwriter_openai_model', 'gpt-6-luna');
     $api_key = function_exists('botwriter_get_provider_api_key')
         ? (string) botwriter_get_provider_api_key($provider)
         : '';
@@ -1842,10 +1993,6 @@ function botwriter_editor_render_readability_checks_html($readability_report) {
  * AJAX: return SEO and readability report sections for editor widget.
  */
 function botwriter_editor_assistant_get_seo_report_ajax() {
-    if (!current_user_can('edit_posts')) {
-        wp_send_json_error(array('message' => __('Permission denied.', 'botwriter')));
-    }
-
     check_ajax_referer('botwriter_editor_assistant_nonce', 'nonce');
 
     $post_id = isset($_POST['post_id']) ? absint(wp_unslash($_POST['post_id'])) : 0;
@@ -1896,7 +2043,7 @@ function botwriter_enqueue_styles(){
         wp_enqueue_style('botwriter_welcome_banner');
     }
 
-    if ($screen && $screen->base === 'post' && (string) $screen->post_type === 'post' && current_user_can('edit_posts') && get_option('botwriter_editor_assistant_enabled', '1') === '1') {
+    if (botwriter_should_enqueue_editor_assistant($screen)) {
         wp_register_style('botwriter_editor_assistant', $my_plugin_dir . 'assets/css/editor-ai-assistant.css', array(), filemtime(plugin_dir_path(__FILE__) . 'assets/css/editor-ai-assistant.css'));
         wp_enqueue_style('botwriter_editor_assistant');
     }
@@ -2327,12 +2474,12 @@ function botwriter_activate_apikey_and_defaults() {
         update_option('botwriter_ai_image_size', 'square');
     }
     
-    if (get_option('botwriter_sslverify') === false) {
+    if (get_option('botwriter_sslverify') !== 'yes') {
         update_option('botwriter_sslverify', 'yes');
     }
 
     if (get_option('botwriter_openai_model') === false) {
-        update_option('botwriter_openai_model', 'gpt-5.4-mini');
+        update_option('botwriter_openai_model', botwriter_get_provider_text_model('openai'));
     }
     if (get_option('botwriter_ai_image_quality') === false) {
         update_option('botwriter_ai_image_quality', 'medium');
@@ -4259,6 +4406,7 @@ function botwriter_send1_data_to_server($data) {
     
     Global $botwriter_version;
     $remote_url = BOTWRITER_API_URL . 'redis_api_cola.php';
+    botwriter_ensure_site_token();
     
     // Use constant to avoid get_plugin_data() and early translation loading
     $botwriter_version = BOTWRITER_VERSION;
@@ -4299,15 +4447,19 @@ function botwriter_send1_data_to_server($data) {
     
     // Get current text model based on provider
     $text_provider = $data['text_provider'];
-    $text_model_defaults = [
-        'openai' => 'gpt-5.4-mini',
-        'anthropic' => 'claude-sonnet-4-6',
-        'google' => 'gemini-2.5-flash',
-        'mistral' => 'mistral-large-latest',
-        'groq' => 'llama-3.3-70b-versatile',
-        'openrouter' => 'anthropic/claude-sonnet-4.6',
-    ];
-    $data['text_model'] = get_option("botwriter_{$text_provider}_model", $text_model_defaults[$text_provider] ?? 'gpt-5.4-mini');
+    if (function_exists('botwriter_get_provider_text_model')) {
+        $data['text_model'] = botwriter_get_provider_text_model($text_provider);
+    } else {
+        $text_model_defaults = [
+            'openai' => 'gpt-6-luna',
+            'anthropic' => 'claude-haiku-5-5',
+            'google' => 'gemini-3.5-flash-lite',
+            'mistral' => 'ministral-3b-2512',
+            'groq' => 'openai/gpt-oss-20b',
+            'openrouter' => 'openai/gpt-oss-20b',
+        ];
+        $data['text_model'] = get_option("botwriter_{$text_provider}_model", $text_model_defaults[$text_provider] ?? 'gpt-6-luna');
+    }
     
     // Get current image model based on provider
     $image_provider = $data['image_provider'];
@@ -4324,7 +4476,7 @@ function botwriter_send1_data_to_server($data) {
             ? (string) botwriter_get_provider_default_image_model($image_provider)
             : '';
         if ($image_model_default === '') {
-            $image_model_default = 'gpt-image-1';
+            $image_model_default = 'gpt-image-2.5-flare';
         }
 
         $image_model_option = function_exists('botwriter_get_image_model_option_name')
@@ -4381,7 +4533,7 @@ function botwriter_send1_data_to_server($data) {
     $data['cloudflare_account_id'] = get_option('botwriter_cloudflare_account_id');
     
     // Legacy field (kept for backward compatibility)
-    $data["openai_model"]=get_option('botwriter_openai_model', 'gpt-4o-mini');
+    $data["openai_model"] = botwriter_get_provider_text_model('openai');
 
     $current_time = gmdate('Y-m-d H:i:s', current_time('timestamp'));
     $data["last_execution_time"]=$current_time;
@@ -5461,6 +5613,15 @@ function botwriter_process_image($file_path) {
             // Drop direct mode table if it exists
             global $wpdb;
             $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}botwriter_direct_tasks");
+
+            // Normalize legacy text model options and curated model catalogs.
+            if (function_exists('botwriter_get_provider_text_model')) {
+                botwriter_get_provider_text_model('google');
+                botwriter_get_provider_text_model('openrouter');
+            }
+            if (function_exists('botwriter_get_models_data')) {
+                botwriter_get_models_data();
+            }
             
             update_option('botwriter_version', $plugin_version); // Update version in database
         }
